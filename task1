@@ -1,0 +1,133 @@
+1.Create table fact_daily_activity(
+	activity_date date,	
+	company_id varchar(20),
+	active_users int,
+	events	int.
+	active_users_7d,
+	events_7d,
+	is_churn_risk Boolean,
+	load_date	date
+);
+
+
+2.WITH usage_enriched AS (
+    SELECT
+        u.company_id,
+        u.date AS activity_date,
+        u.active_users,
+        u.events,
+
+        SUM(u.active_users) OVER (
+            PARTITION BY u.company_id
+            ORDER BY u.date
+            ROWS BETWEEN 6 PRECEDING AND CURRENT ROW
+        ) AS active_users_7d,
+
+        SUM(u.events) OVER (
+            PARTITION BY u.company_id
+            ORDER BY u.date
+            ROWS BETWEEN 6 PRECEDING AND CURRENT ROW
+        ) AS events_7d
+
+    FROM stg_product_usage_daily u
+),
+
+crm_latest AS (
+    SELECT *
+    FROM stg_crm_company_daily
+)
+
+INSERT INTO fact_activity_daily
+SELECT
+    u.activity_date,
+    u.company_id,
+    u.events,
+    u.active_users_7d,
+    u.events_7d,
+
+    CASE 
+        WHEN u.active_users_7d = 0
+             AND DATEDIFF(day, c.last_contact_at, u.activity_date) > 14
+        THEN 1 ELSE 0
+    END AS is_churn_risk,
+
+    GETDATE() AS load_date
+
+FROM usage_enriched u
+LEFT JOIN crm_latest c
+    ON u.company_id = c.company_id;
+
+
+3. pipeline_name: pl_company_activity_daily
+1-Ingest CRM CSV (Blob → SQL Staging)
+  - Source: Azure Blob (daily CSV)
+  - Activity: Copy Activity
+  - Target: stg_crm_company_daily
+  - Partition: load_date folder structure
+
+2-Ingest Product API (API → Blob → SQL Staging)
+  -ADF Web Activity → Azure Function (Python)
+  -Function writes JSON/CSV to Blob
+  -Copy Activity loads into stg_product_usage_daily
+
+3- Transform + Load Fact Table (SQL)
+  -Stored Procedure activity
+  -SQL script computes rolling metrics
+  -fact_company_activity_daily
+
+4- Data Quality Check
+  -On Failure → Email via Logic App
+
+4.
+import requests
+import pandas as pd
+from datetime import datetime
+from azure.storage.blob import BlobServiceClient
+
+def fetch_product_usage(start_date: str, end_date: str):
+    """
+    Fetch product usage from API and land to Azure Blob
+    """
+
+    API_URL = "HTTPS://URL"
+    API_KEY = "api_key"
+
+    params = {
+        "start_date": start_date,
+        "end_date": end_date
+    }
+
+    headers = {
+        "Authorization": f"Bearer {API_KEY}"
+    }
+
+    response = requests.get(API_URL, params=params, headers=headers)
+    response.raise_for_status()
+
+    data = response.json()
+
+    df = pd.DataFrame(data)
+
+    # Write to CSV locally
+    file_name = f"product_usage_{start_date}_{end_date}.csv"
+    df.to_csv(file_name, index=False)
+
+    # Upload to Azure Blob
+    blob_service = BlobServiceClient.from_connection_string("CONN_STRING")
+    container = blob_service.get_container_client("raw-product-usage")
+
+    with open(file_name, "rb") as data_file:
+        container.upload_blob(
+            name=f"date={start_date}/{file_name}",
+            data=data_file,
+            overwrite=True
+        )
+
+    return f"Uploaded {file_name}"
+
+5. implement First:
+    Product API ingestion, because It’s the biggest technical risk as APIs usally break, CSVs are predictable and if API ingestion fails,       the dashboard fails.
+  
+   postpone:
+	metrics calculations
+	data quality checks
