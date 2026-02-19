@@ -1,0 +1,41 @@
+1.Three Optimisation Changes (Ranked 1–3)
+  1.Filter to Incremental Data: WHERE date >= DATEADD(day, -7, GETDATE()) --Massive reduction in scanned data
+  2. Ensure Proper Partitioning: fewer scans
+  3. Pre-Aggregate at Ingestion: Larger refactor
+
+2. 3 Risks
+  1. Null Handling: if events is null in one day summation will be null --sum(coalesce(event,0))
+  2. DATETIME: if date is datetime the grouping will be wrong -- cast(date as date)
+  3. If API ingestion is not idempotent data could be duplicated, remove dublicate by window functions of distinct
+
+3. 3 hours Investigate
+  1.what takes long
+    1.ADF monitoring: which activity takes longest?
+    2.SQL execution plan
+    3.Check data movement
+  
+  2.Look at Query Plan
+    1.is it scanning entire table
+    2.Missing index warning
+
+4. Compare Dashboard vs Raw API
+-- Raw landing table
+SELECT * 
+FROM stg_product_usage 
+WHERE company_id = X AND date = Y;
+
+-- Aggregated table
+SELECT *
+FROM fact_activity_daily
+WHERE company_id = X AND activity_date = Y;
+
+if mismatch check Partial API loads, duplicates
+
+5. Real Issue I’ve Seen:
+A daily job suddenly jumped to 4 hours, after investigation i found that Developer removed incremental filter
+solution: Reinstated incremental logic and Partitioned table by date
+
+6.slack communication: 
+-I’m implementing incremental processing so we only recompute recent dates instead of full history — this should significantly reduce runtime
+-I’ve identified potential duplicate event aggregation as a cause of some dashboard/API mismatches and am adding safeguards in the aggregation layer
+-If you see discrepancies, please flag company_id and date — that helps us validate the deduplication fix quickly.
