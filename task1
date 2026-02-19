@@ -1,4 +1,5 @@
-1.Create table fact_daily_activity(
+1.Grain: 1 row per day per company
+Create table fact_daily_activity(
 	activity_date date,	
 	company_id varchar(20),
 	active_users int,
